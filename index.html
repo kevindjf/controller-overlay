@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overlay manette pour OBS</title>
+<meta name="description" content="Affiche ta manette en direct dans OBS. Une URL à coller, rien à installer.">
+<style>
+  :root {
+    color-scheme: dark;
+    --pink: #FF1E8C; --gold: #FFD100;
+    --ground: #1b191e; --panel: #26232a; --line: #46424c; --ink: #f6f3f7; --muted: #bbb4c0;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--ground); color: var(--ink); font: 17px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; padding: 28px 16px 56px; display: grid; gap: 28px; }
+  h1 { font-size: clamp(28px, 5vw, 42px); line-height: 1.1; text-wrap: balance; }
+  h2 { font-size: 20px; margin-bottom: 12px; }
+  header p { color: var(--muted); margin-top: 8px; }
+
+  .bench { display: grid; gap: 24px; }
+  .preview { background: radial-gradient(ellipse at 50% 35%, #5c5a63, #2a282e 75%); border-radius: 8px; overflow: hidden; }
+  /* A color scheme different from the overlay's would paint the iframe white. */
+  .preview iframe { color-scheme: light; display: block; width: 100%; aspect-ratio: 960 / 715; border: 0; pointer-events: none; }
+  .status { padding: 12px 16px; background: var(--panel); border-left: 4px solid var(--gold); }
+  .status[data-state="ok"] { border-color: #4cd98a; }
+  .status[data-state="warning"] { border-color: var(--pink); }
+
+  .settings { display: grid; gap: 20px; align-content: start; }
+  fieldset { border: 0; }
+  legend { font-weight: 600; margin-bottom: 8px; }
+  label.choice {
+    display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 16px;
+    border: 1px solid var(--line); border-radius: 4px; cursor: pointer;
+  }
+  label.choice:has(:checked) { border-color: var(--pink); background: var(--panel); }
+  input[type="radio"], input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--pink); }
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+  .gallery label { display: block; padding: 10px; border: 1px solid var(--line); border-radius: 4px; cursor: pointer; line-height: 1.3; }
+  .gallery label:has(:checked) { border-color: var(--pink); background: var(--panel); }
+  .gallery label:has(:focus-visible) { outline: 3px solid var(--gold); outline-offset: 2px; }
+  .gallery input { position: absolute; opacity: 0; }
+  .gallery img { display: block; width: 100%; aspect-ratio: 20 / 13; margin-bottom: 8px; background: #5c5a63; border-radius: 2px; }
+  .gallery small { display: block; color: var(--muted); font-size: 14px; }
+  .create { display: grid; gap: 16px; padding: 20px; background: var(--panel); border-radius: 8px; }
+  .create h2 { margin: 0; }
+  .create a { color: var(--gold); }
+  .row { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; }
+  .row label { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+  input[type="color"] { width: 56px; height: 44px; padding: 4px; background: none; border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  input[type="file"] { max-width: 100%; min-height: 44px; font: inherit; }
+  input[type="file"]::file-selector-button {
+    min-height: 44px; margin-right: 12px; padding: 0 16px; font: inherit; cursor: pointer;
+    background: transparent; color: var(--ink); border: 1px solid var(--line); border-radius: 4px;
+  }
+  [hidden] { display: none !important; }
+  .url { display: flex; flex-wrap: wrap; gap: 8px; }
+  .url input {
+    flex: 1 1 240px; min-width: 0; min-height: 44px; padding: 0 12px; font: 15px Consolas, monospace;
+    background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 4px;
+  }
+  button {
+    min-height: 44px; padding: 0 20px; border: 0; border-radius: 4px; cursor: pointer;
+    background: var(--pink); color: #160109; font: inherit; font-weight: 700;
+  }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+
+  ol { padding-left: 24px; display: grid; gap: 8px; }
+  details { border-top: 1px solid var(--line); }
+  details:last-child { border-bottom: 1px solid var(--line); }
+  summary { min-height: 44px; padding: 10px 0; cursor: pointer; font-weight: 600; }
+  details p { padding-bottom: 14px; color: var(--muted); max-width: 70ch; }
+
+  @media (min-width: 900px) { .bench { grid-template-columns: 3fr 2fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Ta manette en direct dans OBS</h1>
+    <p>Une URL à coller dans une source navigateur. Rien à installer.</p>
+  </header>
+
+  <section class="bench">
+    <div>
+      <div class="preview"><iframe id="preview" title="Aperçu de l'overlay" allow="gamepad"></iframe></div>
+      <p class="status" id="status" role="status">Branche ta manette et appuie sur un bouton. En attendant, c'est une démo.</p>
+    </div>
+
+    <form class="settings" id="settings">
+      <fieldset>
+        <legend>Skin</legend>
+        <div class="gallery" id="gallery"></div>
+      </fieldset>
+      <fieldset id="marking">
+        <legend>Marquage</legend>
+        <label class="choice"><input type="checkbox" name="tag" checked> <span>Afficher <span id="marking-text"></span></span></label>
+      </fieldset>
+      <div>
+        <label for="url"><strong>URL pour OBS</strong></label>
+        <div class="url">
+          <input id="url" readonly>
+          <button type="button" id="copy">Copier l'URL</button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <section>
+    <div class="create">
+      <h2>Propose ton skin</h2>
+      <ol>
+        <li>Télécharge un modèle : <a href="modele/modele-noir.png" download>coque noire</a> ou <a href="modele/modele-blanc.png" download>coque blanche</a>.</li>
+        <li>Peins dessus avec Photoshop, GIMP ou <a href="https://www.photopea.com" target="_blank" rel="noopener">Photopea</a> (gratuit, dans le navigateur). Garde la taille et le fond transparent, puis exporte en PNG.</li>
+        <li>Choisis ton image et tes couleurs ici pour voir le résultat. Rien n'est envoyé.</li>
+        <li>Si ça te plaît, envoie-la avec le formulaire GitHub.</li>
+      </ol>
+      <div class="row">
+        <input type="file" id="trial-file" accept="image/png,image/webp" aria-label="Ton image de skin">
+        <label><input type="color" id="trial-left" value="#ff1e8c"> Couleur gauche</label>
+        <label><input type="color" id="trial-right" value="#ffd100"> Couleur droite</label>
+      </div>
+      <p id="trial-message" role="status" hidden></p>
+      <p><a id="submit-skin" target="_blank" rel="noopener" href="https://github.com/kevindjf/controller-overlay/issues/new?template=skin.yml">Envoyer mon skin sur GitHub</a></p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Installation dans OBS</h2>
+    <ol>
+      <li>Branche la manette sur le PC qui fait tourner OBS.</li>
+      <li>Dans <strong>Sources</strong>, clique sur <strong>+</strong> puis <strong>Navigateur</strong>.</li>
+      <li>Colle l'URL, puis mets <strong>960</strong> en largeur et <strong>715</strong> en hauteur.</li>
+      <li>Valide et appuie sur un bouton : la manette réagit.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Si ça ne marche pas</h2>
+    <details>
+      <summary>Rien ne bouge</summary>
+      <p>Appuie sur un bouton : le navigateur ne voit la manette qu'après un premier appui. Si rien ne change, sélectionne la source dans OBS et clique sur « Actualiser ».</p>
+    </details>
+    <details>
+      <summary>Ça marche ici mais pas dans OBS</summary>
+      <p>La manette doit être branchée sur le PC où tourne OBS. Avec un PC de jeu et un PC de stream séparés, l'overlay ne la voit que sur le PC où elle est branchée.</p>
+    </details>
+    <details>
+      <summary>Les mauvais boutons s'allument</summary>
+      <p>Un logiciel comme Steam ou DS4Windows peut transformer la manette. Ferme-le, puis rebranche la manette pour comparer.</p>
+    </details>
+  </section>
+</main>
+
+<script src="skins/skins.js"></script>
+<script>
+  const form = document.getElementById('settings');
+  const preview = document.getElementById('preview');
+  const urlField = document.getElementById('url');
+  const copyButton = document.getElementById('copy');
+  const status = document.getElementById('status');
+  const marking = document.getElementById('marking');
+  const trialFile = document.getElementById('trial-file');
+  const trialColors = [document.getElementById('trial-left'), document.getElementById('trial-right')];
+  const trialMessage = document.getElementById('trial-message');
+  const submitLink = document.getElementById('submit-skin');
+  const TEMPLATE_SIZE = [2000, 1300];
+  let padSeen = false;
+  let trialBase = null;
+
+  document.getElementById('gallery').append(...SKINS.map((skin, i) => {
+    const label = document.createElement('label');
+    const input = Object.assign(document.createElement('input'), { type: 'radio', name: 'skin', value: skin.id, checked: i === 0 });
+    const image = Object.assign(document.createElement('img'), { src: `skins/${skin.layers.base}`, alt: '', loading: 'lazy' });
+    const author = Object.assign(document.createElement('small'), { textContent: `par ${skin.author}` });
+    label.append(input, image, skin.name, author);
+    return label;
+  }));
+
+  const selectedSkin = () => SKINS.find(skin => skin.id === form.elements.skin.value) || SKINS[0];
+
+  function overlayUrl(demo) {
+    const url = new URL('controller.html', location.href);
+    const { id, marking: hasMarking } = selectedSkin();
+    url.searchParams.set('skin', id);
+    if (hasMarking && !form.elements.tag.checked) url.searchParams.set('tag', '0');
+    if (demo) url.searchParams.set('demo', '1');
+    return url.href;
+  }
+
+  function refresh() {
+    const markingText = selectedSkin().marking;
+    marking.hidden = !markingText;
+    document.getElementById('marking-text').textContent = markingText || '';
+    urlField.value = overlayUrl(false);
+    // replace() keeps preview changes out of the browser history.
+    preview.contentWindow.location.replace(overlayUrl(!padSeen));
+  }
+
+  function setStatus(state, text) {
+    if (status.textContent === text) return;
+    status.dataset.state = state;
+    status.textContent = text;
+  }
+
+  function watchGamepad() {
+    let pads = [];
+    try { pads = [...navigator.getGamepads()].filter(p => p && p.connected); } catch {}
+    const pad = pads.find(p => p.buttons.some(b => b.pressed)) || (padSeen ? null : pads[0]);
+    if (pad) {
+      if (pad.mapping === 'standard') setStatus('ok', `Manette détectée : ${pad.id.replace(/\s*\(.*$/, '')}. Essaie tous les boutons.`);
+      else setStatus('warning', 'Manette détectée, mais son format n\'est pas standard : certains boutons peuvent être inversés.');
+      if (!padSeen) { padSeen = true; refresh(); }
+    } else if (padSeen && !pads.length) {
+      padSeen = false;
+      setStatus('waiting', 'Manette débranchée. Rebranche-la et appuie sur un bouton.');
+      refresh();
+    }
+    requestAnimationFrame(watchGamepad);
+  }
+
+  // ── Trying a skin: the image goes to the preview only, never to a server ──
+  function showTrial() {
+    const colors = trialColors.map(input => input.value);
+    submitLink.href = 'https://github.com/kevindjf/controller-overlay/issues/new?' +
+      new URLSearchParams({ template: 'skin.yml', colors: colors.join(' ') });
+    if (trialBase) preview.contentWindow.postMessage({ trialBase, colors }, '*');
+  }
+
+  function setTrialMessage(text) {
+    trialMessage.hidden = !text;
+    trialMessage.textContent = text;
+  }
+
+  trialFile.addEventListener('change', async () => {
+    trialBase = null;
+    const file = trialFile.files[0];
+    if (!file) { setTrialMessage(''); refresh(); return; }
+    let image;
+    try { image = await createImageBitmap(file); }
+    catch { setTrialMessage('Impossible de lire cette image. Exporte-la en PNG et réessaie.'); refresh(); return; }
+    const [width, height] = TEMPLATE_SIZE;
+    if (image.width !== width || image.height !== height) {
+      setTrialMessage(`Ton image fait ${image.width}×${image.height}. Il faut ${width}×${height}, comme le modèle.`);
+      refresh();
+      return;
+    }
+    trialBase = file;
+    setTrialMessage('Ton skin est dans l\'aperçu. L\'URL pour OBS reste celle du skin choisi dans la galerie, jusqu\'à ce que le tien soit ajouté.');
+    showTrial();
+    preview.scrollIntoView({ block: 'center' });
+  });
+  for (const input of trialColors) input.addEventListener('input', showTrial);
+  addEventListener('message', event => {
+    if (event.source === preview.contentWindow && event.data === 'overlay-ready') showTrial();
+  });
+
+  form.addEventListener('change', () => {
+    trialBase = null;
+    trialFile.value = '';
+    setTrialMessage('');
+    refresh();
+  });
+  form.addEventListener('submit', event => event.preventDefault());
+  copyButton.addEventListener('click', async () => {
+    urlField.select();
+    try { await navigator.clipboard.writeText(urlField.value); }
+    catch { document.execCommand('copy'); }
+    copyButton.textContent = 'URL copiée';
+    setTimeout(() => { copyButton.textContent = 'Copier l\'URL'; }, 2000);
+  });
+
+  refresh();
+  requestAnimationFrame(watchGamepad);
+</script>
+</body>
+</html>

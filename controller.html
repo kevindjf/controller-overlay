@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controller overlay</title>
+<!--
+  Live PS5 gamepad overlay (Gamepad API). Works from the server or as a local file in OBS.
+  URL params:
+    skin=<id>        skin id from skins/skins.js     (default: the first one)
+    tag=0            hide the tag and number
+    demo=1           simulate inputs, no gamepad needed
+    test=1           play with the mouse, touch or keyboard
+  Every layer shares the same 2000-unit wide coordinate space as the base image of a skin (2000x1300).
+-->
+<style>
+  :root { --pink: #FF1E8C; --gold: #FFD100; }
+  /* Accents of the left and right halves */
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: transparent; overflow: hidden; }
+  /* Stacked layers: the shell is not repainted when inputs move. */
+  .stage { position: relative; width: 100%; height: 100%; }
+  .stage svg { position: absolute; inset: 0; width: 100%; height: 100%; will-change: transform; }
+
+  .left  { --accent: var(--pink); }
+  .right { --accent: var(--gold); }
+
+  .trigger { fill: url(#matte); }
+  .relief-trigger { filter: url(#reliefTrigger); }
+  .level { fill: var(--accent); }
+
+  .btn { opacity: 0; transition: opacity .07s linear; }
+  .btn.on { opacity: 1; filter: drop-shadow(0 0 16px var(--accent)); }
+  .outline { fill: none; stroke: url(#trim); stroke-width: 9; stroke-linejoin: round; }
+
+  .home { transform-box: fill-box; transform-origin: center; transition: transform .07s ease-out; }
+  .home.on { transform: scale(.93); filter: drop-shadow(0 0 12px var(--pink)) drop-shadow(0 0 22px var(--pink)); }
+
+  .halo { fill: none; stroke: var(--accent); stroke-width: 7; opacity: .85; }
+  .stick.moving .halo { opacity: 1; filter: drop-shadow(0 0 12px var(--accent)); }
+  .cast { fill: url(#cast); }
+  /* Grey parts colored for skins that do not bring their own */
+  .left .tint { filter: url(#tint-left); }
+  .right .tint { filter: url(#tint-right); }
+
+  [data-tag="0"] .tag { display: none; }
+
+  /* ── Test mode: stage on top, controls and key map below ── */
+  .bench { display: none; }
+  [data-mode="test"] {
+    --ground: #5c5a63; --ground-deep: #2a282e; --bar: #1b191e; --line: #46424c; --ink: #f6f3f7; --muted: #bbb4c0;
+    --condensed: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
+    color-scheme: dark;
+  }
+  [data-mode="test"] body {
+    display: grid; grid-template-rows: minmax(0, 1fr) auto;
+    color: var(--ink); font: 500 16px/1.35 var(--condensed);
+    background: radial-gradient(ellipse at 50% 35%, var(--ground), var(--ground-deep) 75%);
+  }
+  [data-mode="test"] .stage { width: auto; height: auto; margin: 16px 16px 12px; touch-action: none; user-select: none; -webkit-user-select: none; }
+  [data-mode="test"] .stage svg { pointer-events: none; }
+  [data-mode="test"] :is(.stage [data-b], .stick, .relief-trigger) { pointer-events: auto; cursor: pointer; }
+  [data-mode="test"] .stick { cursor: grab; }
+  [data-mode="test"] .stick:active { cursor: grabbing; }
+  [data-mode="test"] .outline { pointer-events: all; }
+
+  [data-mode="test"] .bench {
+    display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: center; justify-content: center;
+    padding: 14px 16px; background: var(--bar); border-top: 1px solid var(--line);
+  }
+  .switches { display: flex; flex-wrap: wrap; gap: 8px; }
+  .switches button {
+    min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 4px;
+    background: transparent; color: var(--ink); font: inherit; cursor: pointer;
+  }
+  .switches button:hover { border-color: var(--muted); }
+  .switches button:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+  .switches button[aria-pressed="true"] { background: var(--pink); border-color: var(--pink); color: #160109; font-weight: 700; }
+  .keys { display: flex; flex-wrap: wrap; gap: 6px 18px; max-width: 760px; color: var(--muted); }
+  .keys div { display: flex; gap: 7px; align-items: baseline; }
+  .keys dd { color: var(--ink); font-weight: 700; letter-spacing: .06em; }
+  .touch-hint { display: none; color: var(--muted); max-width: 40ch; }
+  @media (pointer: coarse) { .keys { display: none; } .touch-hint { display: block; } }
+</style>
+</head>
+<body>
+<div class="stage">
+<svg viewBox="40 -160 1920 1430" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <path id="trigger" d="M300 8 C296 -86 338 -146 418 -150 C498 -150 538 -92 540 8 Z"/>
+    <clipPath id="triggerClip"><use href="#trigger"/></clipPath>
+    <linearGradient id="matte" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2c2d32"/><stop offset="1" stop-color="#131418"/>
+    </linearGradient>
+    <linearGradient id="trim" x1="0" y1="0" x2="1" y2="0">
+      <stop offset=".35" style="stop-color: var(--pink)"/><stop offset=".65" style="stop-color: var(--gold)"/>
+    </linearGradient>
+    <radialGradient id="cast">
+      <stop offset=".7" stop-color="#000" stop-opacity=".8"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="reliefTrigger" x="-15%" y="-15%" width="130%" height="135%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="13" result="soft"/>
+      <feOffset in="soft" dy="12" result="topOff"/><feComposite in="SourceAlpha" in2="topOff" operator="out" result="top"/>
+      <feFlood flood-color="#fff" flood-opacity=".3"/><feComposite in2="top" operator="in" result="light"/>
+      <feOffset in="soft" dy="-20" result="bottomOff"/><feComposite in="SourceAlpha" in2="bottomOff" operator="out" result="bottom"/>
+      <feFlood flood-color="#000" flood-opacity=".7"/><feComposite in2="bottom" operator="in" result="dark"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="2"/><feOffset dy="5" result="rimOff"/>
+      <feComposite in="SourceAlpha" in2="rimOff" operator="out" result="rimEdge"/>
+      <feFlood flood-color="#fff" flood-opacity=".3"/><feComposite in2="rimEdge" operator="in" result="rim"/>
+      <feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="dark"/><feMergeNode in="light"/><feMergeNode in="rim"/></feMerge>
+    </filter>
+    <filter id="tint-left" filterUnits="userSpaceOnUse" x="240" y="0" width="600" height="780" color-interpolation-filters="sRGB"><feColorMatrix/></filter>
+    <filter id="tint-right" filterUnits="userSpaceOnUse" x="1160" y="0" width="640" height="780" color-interpolation-filters="sRGB"><feColorMatrix/></filter>
+    <clipPath id="c0"><circle cx="1582" cy="519" r="62"/></clipPath>
+    <clipPath id="c1"><circle cx="1720" cy="382" r="62"/></clipPath>
+    <clipPath id="c2"><circle cx="1444" cy="382" r="62"/></clipPath>
+    <clipPath id="c3"><circle cx="1582" cy="245" r="62"/></clipPath>
+    <clipPath id="c4"><rect x="280" y="15" width="270" height="105"/></clipPath>
+    <clipPath id="c5"><rect x="1447" y="15" width="270" height="105"/></clipPath>
+    <clipPath id="c8"><rect x="530" y="126" width="64" height="104"/></clipPath>
+    <clipPath id="c9"><rect x="1403" y="126" width="64" height="104"/></clipPath>
+    <clipPath id="c10"><circle cx="700" cy="640" r="112"/></clipPath>
+    <clipPath id="c11"><circle cx="1298" cy="640" r="112"/></clipPath>
+    <clipPath id="c12"><path d="M385 234 L447 234 Q470 234 470 258 L468 296 Q466 306 458 314 L426 352 Q417 360 408 352 L376 314 Q368 306 367 296 L365 258 Q365 234 385 234 Z"/></clipPath>
+    <clipPath id="c13"><path d="M385 234 L447 234 Q470 234 470 258 L468 296 Q466 306 458 314 L426 352 Q417 360 408 352 L376 314 Q368 306 367 296 L365 258 Q365 234 385 234 Z" transform="rotate(180 417 383)"/></clipPath>
+    <clipPath id="c14"><path d="M385 234 L447 234 Q470 234 470 258 L468 296 Q466 306 458 314 L426 352 Q417 360 408 352 L376 314 Q368 306 367 296 L365 258 Q365 234 385 234 Z" transform="rotate(270 417 383)"/></clipPath>
+    <clipPath id="c15"><path d="M385 234 L447 234 Q470 234 470 258 L468 296 Q466 306 458 314 L426 352 Q417 360 408 352 L376 314 Q368 306 367 296 L365 258 Q365 234 385 234 Z" transform="rotate(90 417 383)"/></clipPath>
+  </defs>
+
+  <!-- Triggers (analog fill) -->
+  <g class="left"><g class="relief-trigger"><use href="#trigger" class="trigger"/><g clip-path="url(#triggerClip)"><image id="l2-print" x="292" y="-152" width="256" height="162"/><rect class="level" id="l2" x="292" y="-152" width="256" height="162"/></g></g></g>
+  <g class="right"><g transform="matrix(-1 0 0 1 1997 0)"><g class="relief-trigger"><use href="#trigger" class="trigger"/><g clip-path="url(#triggerClip)"><image id="r2-print" x="292" y="-152" width="256" height="162"/><rect class="level" id="r2" x="292" y="-152" width="256" height="162"/></g></g></g></g>
+</svg>
+
+<!-- Shell (static layer) -->
+<svg viewBox="40 -160 1920 1430" xmlns="http://www.w3.org/2000/svg">
+  <image id="base" width="2000" height="1300"/>
+  <image id="logo" x="806" y="80" width="384" height="331"/>
+  <image class="tag" id="number" x="1655" y="800" width="240" height="172"/>
+</svg>
+
+<!-- Inputs -->
+<svg viewBox="40 -160 1920 1430" xmlns="http://www.w3.org/2000/svg">
+  <g class="btn" data-b="17"><path class="outline" d="M628 95 Q632 66 660 60 Q1000 24 1337 60 Q1365 66 1369 95 L1369 140 L1322 350 Q1305 444 1235 444 L762 444 Q692 444 675 350 L628 140 Z"/></g>
+  <g class="left"><g class="btn" data-b="4"><g clip-path="url(#c4)"><image class="pressed" width="2000" height="1300"/></g></g><g class="btn" data-b="8"><g clip-path="url(#c8)"><image class="pressed" width="2000" height="1300"/></g></g><g class="btn" data-b="12"><g clip-path="url(#c12)"><image class="pressed" width="2000" height="1300"/></g></g><g class="btn" data-b="13"><g clip-path="url(#c13)"><image class="pressed" width="2000" height="1300"/></g></g><g class="btn" data-b="14"><g clip-path="url(#c14)"><image class="pressed" width="2000" height="1300"/></g></g><g class="btn" data-b="15"><g clip-path="url(#c15)"><image class="pressed" width="2000" height="1300"/></g></g></g>
+  <g class="right"><g class="btn" data-b="5"><g clip-path="url(#c5)"><image class="pressed" width="2000" height="1300"/></g></g><g class="btn" data-b="9"><g clip-path="url(#c9)"><image class="pressed" width="2000" height="1300"/></g></g><g class="btn" data-b="0"><g clip-path="url(#c0)"><image class="pressed" width="2000" height="1300"/></g></g><g class="btn" data-b="1"><g clip-path="url(#c1)"><image class="pressed" width="2000" height="1300"/></g></g><g class="btn" data-b="2"><g clip-path="url(#c2)"><image class="pressed" width="2000" height="1300"/></g></g><g class="btn" data-b="3"><g clip-path="url(#c3)"><image class="pressed" width="2000" height="1300"/></g></g></g>
+  <g class="home" data-b="16"><image class="tag" id="name" x="896" y="572" width="206" height="106"/></g>
+  <g class="left stick" id="ls">
+    <circle class="halo" cx="700" cy="640" r="121"/>
+    <g class="move"><circle class="cast" cx="700" cy="662" r="132"/><image id="stick-l" x="585" y="525" width="230" height="230"/><g class="btn" data-b="10"><g clip-path="url(#c10)"><image class="pressed" width="2000" height="1300"/></g></g></g>
+  </g>
+  <g class="right stick" id="rs">
+    <circle class="halo" cx="1298" cy="640" r="121"/>
+    <g class="move"><circle class="cast" cx="1298" cy="662" r="132"/><image id="stick-r" x="1183" y="525" width="230" height="230"/><g class="btn" data-b="11"><g clip-path="url(#c11)"><image class="pressed" width="2000" height="1300"/></g></g></g>
+  </g>
+</svg>
+</div>
+
+<!-- Test mode only -->
+<section class="bench" aria-label="Commandes de test">
+  <div class="switches">
+    <button type="button" id="autoplay">Démo auto</button>
+  </div>
+  <dl class="keys">
+    <div><dt>Stick gauche</dt><dd>ZQSD</dd></div>
+    <div><dt>Stick droit</dt><dd>← ↑ ↓ →</dd></div>
+    <div><dt>△ □ ✕ ○</dt><dd>I J K L</dd></div>
+    <div><dt>Croix ↑ ← ↓ →</dt><dd>T F G H</dd></div>
+    <div><dt>L1 R1</dt><dd>A E</dd></div>
+    <div><dt>L2 R2</dt><dd>1 3</dd></div>
+    <div><dt>L3 R3</dt><dd>C V</dd></div>
+    <div><dt>Create Options</dt><dd>B N</dd></div>
+    <div><dt>Pavé tactile</dt><dd>Espace</dd></div>
+    <div><dt>Bouton PS</dt><dd>Entrée</dd></div>
+  </dl>
+  <p class="touch-hint">Touche les boutons, tire les sticks et glisse le doigt vers le haut sur L2 et R2.</p>
+</section>
+
+<script src="skins/skins.js"></script>
+<script>
+  const params = new URLSearchParams(location.search);
+  const root = document.documentElement;
+  if (params.get('test') === '1') root.dataset.mode = 'test';
+  const testMode = root.dataset.mode === 'test';
+  let demo = params.get('demo') === '1';
+
+  const DEADZONE = 0.08;
+  const STICK_TRAVEL = 46;
+  const TRIGGER_HEIGHT = 162;
+
+  root.dataset.tag = params.get('tag') === '0' ? '0' : '1';
+
+  const PARTS = { pressed: 'parts/pressed.webp', 'stick-l': 'parts/stick-l.webp', 'stick-r': 'parts/stick-r.webp' };
+  const LAYERS = ['base', 'logo', 'number', 'name', 'l2-print', 'r2-print', 'stick-l', 'stick-r', 'pressed'];
+
+  // A layer the skin does not define uses the tinted grey part, or stays empty.
+  function applySkin({ colors, layers }, folder = 'skins/') {
+    ['left', 'right'].forEach((side, i) => {
+      root.style.setProperty(i ? '--gold' : '--pink', colors[i]);
+      const [r, g, b] = [1, 3, 5].map(at => parseInt(colors[i].slice(at, at + 2), 16) / 255);
+      document.querySelector(`#tint-${side} feColorMatrix`)
+        .setAttribute('values', `${r} 0 0 0 0  0 ${g} 0 0 0  0 0 ${b} 0 0  0 0 0 1 0`);
+    });
+    for (const layer of LAYERS) {
+      const file = layers[layer] ? folder + layers[layer] : PARTS[layer];
+      for (const el of layer === 'pressed' ? document.querySelectorAll('.pressed') : [document.getElementById(layer)]) {
+        el.classList.toggle('tint', !layers[layer] && layer in PARTS);
+        if (file) el.setAttribute('href', file);
+        else el.removeAttribute('href');
+      }
+    }
+  }
+  applySkin(SKINS.find(skin => skin.id === params.get('skin')) || SKINS[0]);
+
+  // The page embedding the preview can send an image to try before it is published.
+  let trialUrl = null;
+  addEventListener('message', ({ source, data }) => {
+    if (parent === window || source !== parent || !(data?.trialBase instanceof Blob)) return;
+    if (!data.colors?.every(color => /^#[0-9a-f]{6}$/i.test(color))) return;
+    if (trialUrl) URL.revokeObjectURL(trialUrl);
+    trialUrl = URL.createObjectURL(data.trialBase);
+    applySkin({ colors: data.colors, layers: { base: trialUrl } }, '');
+  });
+  if (parent !== window) parent.postMessage('overlay-ready', '*');
+
+  const buttons = [...document.querySelectorAll('[data-b]')].map(el => ({ el, index: +el.dataset.b }));
+  const triggers = [['l2', 6], ['r2', 7]].map(([id, index]) => ({ el: document.getElementById(id), index }));
+  const sticks = [['ls', 0], ['rs', 2]].map(([id, axis]) => {
+    const el = document.getElementById(id);
+    return { el, move: el.querySelector('.move'), axis };
+  });
+
+  const isActive = pad =>
+    pad.buttons.some(b => b.pressed) || pad.axes.slice(0, 4).some(a => Math.abs(a) > 0.3);
+
+  // Follow the gamepad being used: virtual pads (Steam, DS4Windows) often sit idle on slot 0.
+  let currentIndex = null;
+  function pickGamepad() {
+    let pads = [];
+    // Embedded pages may be denied access to gamepads.
+    try { pads = [...navigator.getGamepads()].filter(p => p && p.connected); } catch {}
+    const current = pads.find(p => p.index === currentIndex);
+    if (current && isActive(current)) return current;
+    const next = pads.find(isActive) || current || pads[0] || null;
+    currentIndex = next ? next.index : null;
+    return next;
+  }
+
+  function demoGamepad(time) {
+    const t = time / 1000;
+    const order = [0, 1, 2, 3, 12, 15, 13, 14, 4, 5, 10, 11, 8, 9, 17, 16];
+    const pressed = order[Math.floor(t * 2.5) % order.length];
+    const wave = phase => Math.max(0, Math.sin(t * 1.6 + phase));
+    const button = value => ({ pressed: value > 0.1, value });
+    return {
+      id: 'demo',
+      buttons: Array.from({ length: 18 }, (_, i) =>
+        button(i === 6 ? wave(Math.PI) : i === 7 ? wave(0) : i === pressed ? 1 : 0)),
+      axes: [Math.cos(t * 2), Math.sin(t * 2), Math.sin(t * 1.3), Math.cos(t * 1.7) * 0.6],
+    };
+  }
+
+  function render(pad) {
+    const value = i => pad?.buttons[i]?.value ?? 0;
+    for (const { el, index } of buttons) el.classList.toggle('on', !!pad?.buttons[index]?.pressed);
+    for (const { el, index } of triggers) {
+      el.setAttribute('transform', `translate(0 ${(1 - value(index)) * TRIGGER_HEIGHT})`);
+    }
+    for (const { el, move, axis } of sticks) {
+      let x = pad?.axes[axis] ?? 0;
+      let y = pad?.axes[axis + 1] ?? 0;
+      const length = Math.hypot(x, y);
+      if (length < DEADZONE) x = y = 0;
+      else if (length > 1) { x /= length; y /= length; }
+      move.setAttribute('transform', `translate(${x * STICK_TRAVEL} ${y * STICK_TRAVEL})`);
+      el.classList.toggle('moving', x !== 0 || y !== 0);
+    }
+  }
+
+  // Virtual pad driven by the pointer and the keyboard (key codes are physical, labels are AZERTY).
+  function createTestPad() {
+    const KEY_BUTTONS = {
+      KeyK: 0, KeyL: 1, KeyJ: 2, KeyI: 3, KeyQ: 4, KeyE: 5, Digit1: 6, Digit3: 7, KeyB: 8, KeyN: 9,
+      KeyC: 10, KeyV: 11, KeyT: 12, KeyG: 13, KeyF: 14, KeyH: 15, Enter: 16, Space: 17,
+    };
+    const KEY_AXES = {
+      KeyA: [0, -1], KeyD: [0, 1], KeyW: [1, -1], KeyS: [1, 1],
+      ArrowLeft: [2, -1], ArrowRight: [2, 1], ArrowUp: [3, -1], ArrowDown: [3, 1],
+    };
+    const CLICK_SLOP = 6;
+    const stage = document.querySelector('.stage');
+    const autoplay = document.getElementById('autoplay');
+    const keys = new Set();
+    const pointers = new Map(); // pointerId -> { buttons: {index: value}, axes: {index: value} }
+    const axes = [0, 0, 0, 0];
+    const analog = { 6: 0, 7: 0 };
+
+    const setDemo = on => { demo = on; autoplay.setAttribute('aria-pressed', on); };
+    setDemo(demo);
+
+    function track(event, target) {
+      const stickEl = target.closest('.stick');
+      if (stickEl) {
+        const { axis } = sticks.find(s => s.el === stickEl);
+        const reach = STICK_TRAVEL * stickEl.getScreenCTM().a;
+        const { clientX, clientY } = event;
+        const held = { buttons: { [axis ? 11 : 10]: 1 }, axes: {} };
+        // A still press is L3/R3; dragging releases the click and moves the stick.
+        held.move = e => {
+          let x = (e.clientX - clientX) / reach, y = (e.clientY - clientY) / reach;
+          if (Math.hypot(x, y) * reach > CLICK_SLOP) held.buttons = {};
+          const length = Math.max(1, Math.hypot(x, y));
+          held.axes = { [axis]: x / length, [axis + 1]: y / length };
+        };
+        return held;
+      }
+      const triggerEl = target.closest('.relief-trigger');
+      if (triggerEl) {
+        const index = triggerEl.querySelector('#l2') ? 6 : 7;
+        const held = { buttons: {}, axes: {} };
+        held.move = e => {
+          const box = triggerEl.getBoundingClientRect();
+          held.buttons = { [index]: Math.min(1, Math.max(0.12, (box.bottom - e.clientY) / (box.height * 0.8))) };
+        };
+        held.move(event);
+        return held;
+      }
+      const buttonEl = target.closest('[data-b]');
+      return buttonEl && { buttons: { [buttonEl.dataset.b]: 1 }, axes: {}, move() {} };
+    }
+
+    stage.addEventListener('pointerdown', event => {
+      const held = track(event, event.target);
+      if (!held) return;
+      event.preventDefault();
+      window.focus();
+      setDemo(false);
+      pointers.set(event.pointerId, held);
+      try { stage.setPointerCapture(event.pointerId); } catch {}
+    });
+    stage.addEventListener('pointermove', event => pointers.get(event.pointerId)?.move(event));
+    for (const type of ['pointerup', 'pointercancel']) {
+      stage.addEventListener(type, event => pointers.delete(event.pointerId));
+    }
+
+    addEventListener('keydown', event => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!(event.code in KEY_BUTTONS) && !(event.code in KEY_AXES)) return;
+      if (event.target.closest?.('button') && ['Enter', 'Space'].includes(event.code)) return;
+      event.preventDefault();
+      setDemo(false);
+      keys.add(event.code);
+    });
+    addEventListener('keyup', event => keys.delete(event.code));
+    addEventListener('blur', () => { keys.clear(); pointers.clear(); });
+
+    document.querySelector('.switches').addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      setDemo(!demo);
+      if (event.detail) button.blur(); // mouse click: give Space and Enter back to the pad
+    });
+
+    const ease = (from, to) => Math.abs(to - from) < 0.01 ? to : from + (to - from) * 0.3;
+
+    return () => {
+      const values = Array(18).fill(0);
+      const goal = [0, 0, 0, 0];
+      for (const code of keys) {
+        if (code in KEY_BUTTONS) values[KEY_BUTTONS[code]] = 1;
+        else goal[KEY_AXES[code][0]] += KEY_AXES[code][1];
+      }
+      for (const held of pointers.values()) {
+        for (const i in held.buttons) values[i] = Math.max(values[i], held.buttons[i]);
+        for (const i in held.axes) goal[i] = held.axes[i];
+      }
+      for (const i in analog) values[i] = analog[i] = ease(analog[i], values[i]);
+      goal.forEach((value, i) => { axes[i] = ease(axes[i], value); });
+      return { id: 'test', axes, buttons: values.map(value => ({ pressed: value > 0, value })) };
+    };
+  }
+  const readTestPad = testMode ? createTestPad() : null;
+
+  function currentPad(time) {
+    if (!testMode) return demo ? demoGamepad(time) : pickGamepad();
+    const real = pickGamepad();
+    if (real && isActive(real)) return real;
+    return demo ? demoGamepad(time) : readTestPad();
+  }
+
+  function loop(time) {
+    render(currentPad(time));
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+</script>
+</body>
+</html>

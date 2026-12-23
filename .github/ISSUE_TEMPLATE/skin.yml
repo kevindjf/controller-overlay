@@ -1,0 +1,41 @@
+name: Proposer un skin
+description: Envoie ton skin de manette pour l'ajouter à la galerie
+title: "Skin : "
+body:
+  - type: markdown
+    attributes:
+      value: Essaie d'abord ton image sur <https://kevindjf.github.io/controller-overlay/> pour vérifier le rendu.
+  - type: input
+    id: skin-name
+    attributes:
+      label: Nom du skin
+    validations:
+      required: true
+  - type: input
+    id: author
+    attributes:
+      label: Nom à afficher comme auteur
+    validations:
+      required: true
+  - type: input
+    id: colors
+    attributes:
+      label: Couleurs gauche et droite
+      description: Deux codes couleur. Déjà remplis si tu viens de la page.
+      placeholder: "#FF1E8C #FFD100"
+    validations:
+      required: true
+  - type: textarea
+    id: image
+    attributes:
+      label: Image
+      description: Glisse ici ton PNG de 2000×1300 avec un fond transparent.
+    validations:
+      required: true
+  - type: checkboxes
+    id: rights
+    attributes:
+      label: Droits
+      options:
+        - label: J'ai créé ce skin ou j'ai le droit de le partager, et j'accepte qu'il soit diffusé gratuitement avec ce projet.
+          required: true
